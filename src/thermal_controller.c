@@ -17,6 +17,15 @@
 /** @brief Maximum number of transmission attempts on transient I/O failure. */
 #define THERMAL_SEND_MAX_RETRIES        3U
 
+/** @brief Minimum temperature of the linear sensor range in deci-degrees Celsius (-20.0 C). */
+#define THERMAL_TEMP_MIN_DECI_C         (-200)
+
+/** @brief Span of the linear sensor temperature range in deci-degrees Celsius (120.0 C). */
+#define THERMAL_TEMP_SPAN_DECI_C        1200
+
+/** @brief Full-scale raw count for a 12-bit ADC (2^12 - 1). */
+#define THERMAL_ADC_MAX_RAW             4095
+
 /**
  * @brief Converts a 12-bit raw ADC sample to tenths of a degree Celsius.
  *
@@ -25,7 +34,9 @@
  * @return Temperature in deci-degrees Celsius (`0.1 C` units).
  */
 static int16_t adc_raw_to_deci_c(uint16_t raw) {
-    return (int16_t)(-200 + (((int32_t)raw * 1200) / 4095));
+    /* Scale raw ADC reading linearly across [-20.0 C, +100.0 C] in deci-degrees Celsius */
+    return (int16_t)(THERMAL_TEMP_MIN_DECI_C +
+                     (((int32_t)raw * THERMAL_TEMP_SPAN_DECI_C) / THERMAL_ADC_MAX_RAW));
 }
 
 /**
@@ -258,6 +269,10 @@ static void poll_comm(thermal_controller_t *ctrl) {
  * @param ctrl Pointer to thermal controller instance.
  */
 static void sample_and_control(thermal_controller_t *ctrl) {
+    if (ctrl == NULL) {
+        return;
+    }
+
     /* Hold the raw ADC count read from the temperature sensor channel */
     uint16_t raw = 0U;
     /* Attempt a raw ADC read only if the ADC HAL callback is registered */
@@ -313,13 +328,13 @@ static void sample_and_control(thermal_controller_t *ctrl) {
     /* Turn fan OFF once temperature drops below (setpoint - hysteresis) while active */
     } else if (ctrl->fan_active &&
                /* Evaluate lower hysteresis threshold to prevent rapid chattering */
-               temp_deci_c <= (int16_t)(ctrl->setpoint_deci_c - THERMAL_HYSTERESIS_DECI_C)) {
+               temp_deci_c <= (int32_t)(ctrl->setpoint_deci_c - THERMAL_HYSTERESIS_DECI_C)) {
         /* Disable active fan cooling */
         ctrl->fan_active = false;
     }
 
     /* Check if temperature has reached the warning threshold above setpoint */
-    if (temp_deci_c >= (int16_t)(ctrl->setpoint_deci_c + THERMAL_WARNING_OFFSET_DECI_C)) {
+    if (temp_deci_c >= (int32_t)(ctrl->setpoint_deci_c + THERMAL_WARNING_OFFSET_DECI_C)) {
         /* Enter WARNING state when over warning offset */
         ctrl->state = THERMAL_STATE_WARNING;
         /* Run fan at maximum duty cycle during warning condition */
