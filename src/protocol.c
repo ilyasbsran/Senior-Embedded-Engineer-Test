@@ -40,7 +40,12 @@ bool proto_parser_feed(proto_parser_t *parser, uint8_t byte, proto_frame_t *out_
 
         case PARSE_SOF2:
             if (byte == PROTO_SOF2) {
+                parser->frame.cmd = 0U;
+                parser->frame.len = 0U;
+                parser->payload_idx = 0U;
                 parser->state = PARSE_CMD;
+            } else if (byte == PROTO_SOF1) {
+                parser->state = PARSE_SOF2;
             } else {
                 parser->state = PARSE_SOF1;
             }
