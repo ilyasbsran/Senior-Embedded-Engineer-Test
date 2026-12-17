@@ -63,7 +63,7 @@ bool proto_parser_feed(proto_parser_t *parser, uint8_t byte, proto_frame_t *out_
             break;
 
         case PARSE_PAYLOAD:
-            if (parser->payload_idx < PROTO_MAX_PAYLOAD) {
+            if (parser->payload_idx < parser->frame.len) {
                 parser->frame.payload[parser->payload_idx] = byte;
             }
             parser->payload_idx++;
