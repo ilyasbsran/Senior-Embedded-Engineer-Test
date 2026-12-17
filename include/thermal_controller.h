@@ -72,6 +72,26 @@ typedef enum {
 } thermal_state_t;
 
 /**
+ * @brief Result status codes for outgoing protocol frame transmission.
+ */
+typedef enum {
+    /** Frame encoded and written completely. */
+    THERMAL_SEND_OK = 0,
+
+    /** Invalid controller pointer or missing write callback. */
+    THERMAL_SEND_ERR_ARG,
+
+    /** Requested payload length exceeds PROTO_MAX_PAYLOAD. */
+    THERMAL_SEND_ERR_PAYLOAD_LEN,
+
+    /** Protocol frame encoding failed. */
+    THERMAL_SEND_ERR_ENCODE,
+
+    /** Comm port write failed or wrote fewer bytes than expected. */
+    THERMAL_SEND_ERR_IO
+} thermal_send_status_t;
+
+/**
  * @brief Hardware abstraction port bindings required by the thermal controller.
  */
 typedef struct {
@@ -118,12 +138,24 @@ typedef struct {
 
     /** @brief Timestamp of the last temperature sample in milliseconds. */
     uint32_t        last_sample_ms;
-    
+
     /** @brief True once at least one valid sample has been taken. */
     bool            has_sampled;
 } thermal_controller_t;
 
+/**
+ * @brief Initializes the thermal controller instance and binds HAL port interfaces.
+ *
+ * @param ctrl  Pointer to the thermal controller state structure to initialize.
+ * @param ports Pointer to caller-provided HAL port callbacks (may be @c NULL).
+ */
 void thermal_controller_init(thermal_controller_t *ctrl, const thermal_ports_t *ports);
+
+/**
+ * @brief Advances the thermal controller state machine by one step.
+ *
+ * @param ctrl Pointer to the thermal controller state structure.
+ */
 void thermal_controller_step(thermal_controller_t *ctrl);
 
 #endif /* TEKNOTEL_THERMAL_CONTROLLER_H */

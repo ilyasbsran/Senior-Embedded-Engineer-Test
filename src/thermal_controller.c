@@ -14,6 +14,9 @@
 /** @brief Fixed payload byte length for @c CMD_ACK frames. */
 #define ACK_CMD_PAYLOAD_LEN             1U
 
+/** @brief Maximum number of transmission attempts on transient I/O failure. */
+#define THERMAL_SEND_MAX_RETRIES        3U
+
 /**
  * @brief Converts a 12-bit raw ADC sample to tenths of a degree Celsius.
  *
@@ -63,18 +66,74 @@ static void apply_pwm_duty(thermal_controller_t *ctrl, uint8_t duty_pct) {
 }
 
 /**
- * @brief Encodes and transmits a protocol frame over the comm port.
+ * @brief Encodes and transmits a protocol frame over the communication port.
  *
  * @param ctrl    Pointer to thermal controller instance.
- * @param cmd     Command or response identifier byte.
- * @param payload Pointer to payload bytes (may be @c NULL when @p len is 0).
- * @param len     Payload byte length.
+ * @param cmd     Protocol command identifier byte.
+ * @param payload Optional pointer to payload bytes to include in the frame.
+ * @param len     Payload length in bytes.
+ *
+ * @return @c thermal_send_status_t indicating transmission outcome.
  */
-static void send_frame(thermal_controller_t *ctrl,
-                       uint8_t cmd,
-                       const uint8_t *payload,
-                       uint8_t len) {
+static thermal_send_status_t send_frame(thermal_controller_t *ctrl,
+                                        uint8_t cmd,
+                                        const uint8_t *payload,
+                                        uint8_t len) {
+    /* Guard against a NULL controller or missing comm write callback */
+    if (ctrl == NULL || ctrl->ports.comm.write == NULL) {
+        /* Report missing instance or HAL write interface */
+        return THERMAL_SEND_ERR_ARG;
+    }
 
+    /* Reject payloads that exceed the maximum allowed frame payload size */
+    if (len > PROTO_MAX_PAYLOAD) {
+        /* Avoid silent truncation of oversized payload data */
+        return THERMAL_SEND_ERR_PAYLOAD_LEN;
+    }
+
+    /* Reject non-zero payload length when source buffer pointer is NULL */
+    if (len > 0U && payload == NULL) {
+        /* Report invalid payload pointer */
+        return THERMAL_SEND_ERR_ARG;
+    }
+
+    /* Frame structure assembled before wire serialization */
+    proto_frame_t tx_frame;
+    /* Clear frame fields and payload buffer to avoid stale/uninitialized bytes */
+    memset(&tx_frame, 0, sizeof(tx_frame));
+    /* Set protocol command identifier */
+    tx_frame.cmd = cmd;
+    /* Record validated payload byte count */
+    tx_frame.len = len;
+
+    /* Copy caller payload safely when present */
+    if (len > 0U) {
+        /* Copy exact validated payload bytes into the outgoing frame */
+        memcpy(tx_frame.payload, payload, len);
+    }
+
+    /* Stack buffer sized for the maximum encoded wire frame */
+    uint8_t wire_buf[PROTO_MAX_FRAME_SIZE];
+    /* Serialize tx_frame into wire format */
+    size_t wire_len = proto_encode(&tx_frame, wire_buf, sizeof(wire_buf));
+
+    /* Verify that protocol encoding produced a non-empty frame */
+    if (wire_len == 0U) {
+        /* Report encoding failure */
+        return THERMAL_SEND_ERR_ENCODE;
+    }
+
+    /* Transmit encoded bytes via HAL comm port and capture written count */
+    size_t written = ctrl->ports.comm.write(ctrl->ports.comm.ctx, wire_buf, wire_len);
+
+    /* Ensure all encoded frame bytes were accepted by the comm port */
+    if (written != wire_len) {
+        /* Report partial or failed hardware/TX buffer write */
+        return THERMAL_SEND_ERR_IO;
+    }
+
+    /* Frame was encoded and sent in full */
+    return THERMAL_SEND_OK;
 }
 
 /**
@@ -108,8 +167,19 @@ static void handle_command(thermal_controller_t *ctrl, const proto_frame_t *fram
             /* Serialize active fault bitmask (uint16 big-endian) into bytes 4..5 */
             proto_encode_u16_be(ctrl->fault_flags, &resp_payload[4]);
 
-            /* Encode and transmit CMD_STATUS_RESP frame over comm port */
-            send_frame(ctrl, CMD_STATUS_RESP, resp_payload, STATUS_RESP_PAYLOAD_LEN);
+            /* Retry transmission only when comm write reports a transient I/O error */
+            for (uint8_t attempt = 0U; attempt < THERMAL_SEND_MAX_RETRIES; attempt++) {
+                /* Encode and transmit CMD_STATUS_RESP frame over comm port */
+                thermal_send_status_t status = send_frame(ctrl,
+                                                          CMD_STATUS_RESP,
+                                                          resp_payload,
+                                                          STATUS_RESP_PAYLOAD_LEN);
+                /* Stop retrying on success or non-I/O errors */
+                if (status != THERMAL_SEND_ERR_IO) {
+                    /* Exit retry loop immediately */
+                    break;
+                }
+            }
             break;
         }
 
@@ -131,8 +201,19 @@ static void handle_command(thermal_controller_t *ctrl, const proto_frame_t *fram
                 }
             }
 
-            /* Transmit CMD_ACK response with resulting status code */
-            send_frame(ctrl, CMD_ACK, &ack_code, ACK_CMD_PAYLOAD_LEN);
+            /* Retry ACK transmission only when comm write reports a transient I/O error */
+            for (uint8_t attempt = 0U; attempt < THERMAL_SEND_MAX_RETRIES; attempt++) {
+                /* Transmit CMD_ACK response with resulting status code */
+                thermal_send_status_t status = send_frame(ctrl,
+                                                          CMD_ACK,
+                                                          &ack_code,
+                                                          ACK_CMD_PAYLOAD_LEN);
+                /* Stop retrying on success or non-I/O errors */
+                if (status != THERMAL_SEND_ERR_IO) {
+                    /* Exit retry loop immediately */
+                    break;
+                }
+            }
             break;
         }
 
