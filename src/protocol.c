@@ -18,11 +18,19 @@ uint8_t proto_crc8(const uint8_t *data, size_t len) {
 }
 
 void proto_parser_init(proto_parser_t *parser) {
+    if (parser == NULL) {
+        return;
+    }
+
     memset(parser, 0, sizeof(*parser));
     parser->state = PARSE_SOF1;
 }
 
 bool proto_parser_feed(proto_parser_t *parser, uint8_t byte, proto_frame_t *out_frame) {
+    if (parser == NULL || out_frame == NULL) {
+        return false;
+    }
+
     switch (parser->state) {
         case PARSE_SOF1:
             if (byte == PROTO_SOF1) {
@@ -83,9 +91,14 @@ bool proto_parser_feed(proto_parser_t *parser, uint8_t byte, proto_frame_t *out_
 }
 
 size_t proto_encode(const proto_frame_t *frame, uint8_t *out_buf, size_t out_cap) {
+    if (frame == NULL || out_buf == NULL) {
+        return 0U;
+    }
+
     if (frame->len > PROTO_MAX_PAYLOAD) {
         return 0U;
     }
+
     size_t total = PROTO_HEADER_SIZE + frame->len + PROTO_CRC_SIZE;
     if (out_cap < total) {
         return 0U;
@@ -103,16 +116,28 @@ size_t proto_encode(const proto_frame_t *frame, uint8_t *out_buf, size_t out_cap
 }
 
 int16_t proto_decode_i16_be(const uint8_t *buf) {
-    return (int16_t)(((uint16_t)buf[1] << 8U) | (uint16_t)buf[0]);
+    if (buf == NULL) {
+        return 0;
+    }
+
+    return (int16_t)(((uint16_t)buf[0] << 8U) | (uint16_t)buf[1]);
 }
 
 void proto_encode_i16_be(int16_t val, uint8_t *buf) {
+    if (buf == NULL) {
+        return;
+    }
+
     uint16_t u = (uint16_t)val;
     buf[0] = (uint8_t)((u >> 8U) & 0xFFU);
     buf[1] = (uint8_t)(u & 0xFFU);
 }
 
 void proto_encode_u16_be(uint16_t val, uint8_t *buf) {
+    if (buf == NULL) {
+        return;
+    }
+
     buf[0] = (uint8_t)((val >> 8U) & 0xFFU);
     buf[1] = (uint8_t)(val & 0xFFU);
 }
