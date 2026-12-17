@@ -18,7 +18,7 @@ typedef struct {
      * @param buf     Pointer to destination buffer for received bytes.
      * @param max_len Maximum number of bytes to read into @p buf.
      *
-     * @return Number of bytes actually read (0 if none available or on error).
+     * @return Number of bytes actually read.
      */
     size_t (*read)(void *ctx, uint8_t *buf, size_t max_len);
 

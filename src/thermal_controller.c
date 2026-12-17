@@ -2,6 +2,9 @@
 
 #include <string.h>
 
+/** @brief Maximum bytes drained from the communication port per step. */
+#define THERMAL_COMM_RX_BUF_SIZE        64U
+
 /**
  * @brief Converts a 12-bit raw ADC sample to tenths of a degree Celsius.
  *
@@ -51,12 +54,47 @@ static void apply_pwm_duty(thermal_controller_t *ctrl, uint8_t duty_pct) {
 }
 
 /**
+ * @brief Handles a single decoded incoming protocol frame.
+ *
+ * @param ctrl  Pointer to thermal controller instance.
+ * @param frame Pointer to validated incoming frame.
+ */
+static void handle_command(thermal_controller_t *ctrl, const proto_frame_t *frame) {
+    /* Reject null controller or frame pointers before dereferencing */
+    if (ctrl == NULL || frame == NULL) {
+        /* Nothing to process; return safely */
+        return;
+    }
+
+}
+
+/**
  * @brief Drains available bytes from the comm port and dispatches complete frames.
  *
  * @param ctrl Pointer to thermal controller instance.
  */
 static void poll_comm(thermal_controller_t *ctrl) {
+    /* Guard against a NULL controller or missing comm read callback */
+    if (ctrl == NULL || ctrl->ports.comm.read == NULL) {
+        /* Nothing to poll; return safely */
+        return;
+    }
 
+    /* Stack-allocated staging buffer sized to the configured per-step read limit */
+    uint8_t rx_buf[THERMAL_COMM_RX_BUF_SIZE];
+    /* Read up to THERMAL_COMM_RX_BUF_SIZE bytes from the communication HAL port */
+    size_t n_read = ctrl->ports.comm.read(ctrl->ports.comm.ctx, rx_buf, sizeof(rx_buf));
+
+    /* Feed each received byte into the protocol state machine */
+    for (size_t i = 0U; i < n_read; i++) {
+        /* Frame output structure populated when a full packet is assembled */
+        proto_frame_t rx_frame;
+        /* Dispatch the completed frame as soon as the parser reports a match */
+        if (proto_parser_feed(&ctrl->parser, rx_buf[i], &rx_frame)) {
+            /* Handle the parsed protocol command */
+            handle_command(ctrl, &rx_frame);
+        }
+    }
 }
 
 /**
