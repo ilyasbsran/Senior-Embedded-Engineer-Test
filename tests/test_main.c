@@ -177,8 +177,36 @@ static void test_controller_sensor_rail_fault_and_recovery(void) {
     ASSERT_EQ(THERMAL_FAULT_NONE, ctrl.fault_flags);
     ASSERT_EQ(THERMAL_FAN_DUTY_OFF, hal.last_pwm_duty);
 }
+
+static void test_controller_tick_wrap_around(void) {
+    mock_hal_t hal;
+    thermal_ports_t ports;
+    mock_hal_init(&hal, &ports);
+
+    thermal_controller_t ctrl;
+    thermal_controller_init(&ctrl, &ports);
+
+    /* Initial sample near UINT32_MAX */
+    hal.now_ms = UINT32_MAX - 40U;
+    hal.adc_raw = 1900U;
+    thermal_controller_step(&ctrl);
+    int calls_after_first = hal.adc_read_calls;
+
+    /* 50 ms elapsed across wrap-around (< 100 ms period): should not sample yet */
+    hal.now_ms = 9U;
+    hal.adc_raw = 2048U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(calls_after_first, hal.adc_read_calls);
+
+    /* 110 ms elapsed across wrap-around (>= 100 ms period): should sample now */
+    hal.now_ms = 69U;
+    hal.adc_raw = 2048U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(calls_after_first + 1, hal.adc_read_calls);
+    ASSERT_EQ(THERMAL_FAN_DUTY_NORMAL, hal.last_pwm_duty);
+}
+
 /* TODO (Task 3): Add tests for:
- * - uint32_t tick wrap-around across UINT32_MAX
  * - CMD_SET_SETPOINT (valid & out-of-range) and CMD_GET_STATUS over mock comm
  */
 
@@ -192,6 +220,7 @@ int main(void) {
 
     RUN_TEST(test_controller_hysteresis_and_warning_boost);
     RUN_TEST(test_controller_sensor_rail_fault_and_recovery);
+    RUN_TEST(test_controller_tick_wrap_around);
 
     printf("\nSummary: %d/%d tests passed.\n", g_tests_run - g_tests_failed, g_tests_run);
     return (g_tests_failed == 0) ? 0 : 1;
