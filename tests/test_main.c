@@ -105,9 +105,47 @@ static void test_controller_turns_fan_on_at_setpoint(void) {
     ASSERT_EQ(THERMAL_FAN_DUTY_NORMAL, hal.last_pwm_duty);
 }
 
+static void test_controller_hysteresis_and_warning_boost(void) {
+    mock_hal_t hal;
+    thermal_ports_t ports;
+    mock_hal_init(&hal, &ports);
+
+    thermal_controller_t ctrl;
+    thermal_controller_init(&ctrl, &ports);
+
+    /* 1. Turn fan ON at setpoint (40.0 C -> raw 2048) */
+    hal.now_ms = 0U;
+    hal.adc_raw = 2048U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_OK, ctrl.state);
+    ASSERT_TRUE(ctrl.fan_active);
+    ASSERT_EQ(THERMAL_FAN_DUTY_NORMAL, hal.last_pwm_duty);
+
+    /* 2. Drop to ~38.6 C (raw 2000): inside hysteresis band (38.0..40.0 C), fan stays ON */
+    hal.now_ms = 100U;
+    hal.adc_raw = 2000U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_OK, ctrl.state);
+    ASSERT_TRUE(ctrl.fan_active);
+    ASSERT_EQ(THERMAL_FAN_DUTY_NORMAL, hal.last_pwm_duty);
+
+    /* 3. Drop to <= 38.0 C (raw 1980 -> 38.0 C): fan turns OFF */
+    hal.now_ms = 200U;
+    hal.adc_raw = 1980U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_OK, ctrl.state);
+    ASSERT_TRUE(!ctrl.fan_active);
+    ASSERT_EQ(THERMAL_FAN_DUTY_OFF, hal.last_pwm_duty);
+
+    /* 4. Rise to >= setpoint + 10.0 C (50.0 C -> raw 2389): WARNING state & 100% fan */
+    hal.now_ms = 300U;
+    hal.adc_raw = 2389U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_WARNING, ctrl.state);
+    ASSERT_EQ(THERMAL_FAN_DUTY_MAX, hal.last_pwm_duty);
+}
+
 /* TODO (Task 3): Add tests for:
- * - Hysteresis band (fan stays ON at 38.6 C, turns OFF at <= 38.0 C)
- * - Over-temp warning (>= setpoint + 10.0 C -> 100% PWM, THERMAL_STATE_WARNING)
  * - Sensor short/open rail faults (<= 10 or >= 4085) & automatic recovery
  * - uint32_t tick wrap-around across UINT32_MAX
  * - CMD_SET_SETPOINT (valid & out-of-range) and CMD_GET_STATUS over mock comm
@@ -120,6 +158,8 @@ int main(void) {
     RUN_TEST(test_protocol_oversized_length_recovery);
     RUN_TEST(test_protocol_i16_big_endian);
     RUN_TEST(test_controller_turns_fan_on_at_setpoint);
+
+    RUN_TEST(test_controller_hysteresis_and_warning_boost);
 
     printf("\nSummary: %d/%d tests passed.\n", g_tests_run - g_tests_failed, g_tests_run);
     return (g_tests_failed == 0) ? 0 : 1;
