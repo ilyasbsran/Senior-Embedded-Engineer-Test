@@ -17,6 +17,7 @@ test: $(BUILD)
 
 sim: $(BUILD)
 	$(CC) $(CFLAGS) $(CORE_SRCS) src/main_sim.c -o $(BUILD)/firmware_sim
+	./$(BUILD)/firmware_sim
 
 legacy: $(BUILD)
 	$(CC) $(CFLAGS) -c src/legacy_controller.c -o $(BUILD)/legacy_controller.o
