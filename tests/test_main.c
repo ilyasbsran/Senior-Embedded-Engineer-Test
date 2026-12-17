@@ -145,8 +145,39 @@ static void test_controller_hysteresis_and_warning_boost(void) {
     ASSERT_EQ(THERMAL_FAN_DUTY_MAX, hal.last_pwm_duty);
 }
 
+static void test_controller_sensor_rail_fault_and_recovery(void) {
+    mock_hal_t hal;
+    thermal_ports_t ports;
+    mock_hal_init(&hal, &ports);
+
+    thermal_controller_t ctrl;
+    thermal_controller_init(&ctrl, &ports);
+
+    /* Low rail fault (<= 10) */
+    hal.now_ms = 0U;
+    hal.adc_raw = 5U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_FAULT, ctrl.state);
+    ASSERT_EQ(THERMAL_FAN_DUTY_MAX, hal.last_pwm_duty);
+    ASSERT_TRUE((ctrl.fault_flags & THERMAL_FAULT_SENSOR_RAIL) != 0U);
+
+    /* High rail fault (>= 4085) */
+    hal.now_ms = 100U;
+    hal.adc_raw = 4090U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_FAULT, ctrl.state);
+    ASSERT_EQ(THERMAL_FAN_DUTY_MAX, hal.last_pwm_duty);
+    ASSERT_TRUE((ctrl.fault_flags & THERMAL_FAULT_SENSOR_RAIL) != 0U);
+
+    /* Recover to valid mid-range reading (~24.2 C, raw 1500) */
+    hal.now_ms = 200U;
+    hal.adc_raw = 1500U;
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(THERMAL_STATE_OK, ctrl.state);
+    ASSERT_EQ(THERMAL_FAULT_NONE, ctrl.fault_flags);
+    ASSERT_EQ(THERMAL_FAN_DUTY_OFF, hal.last_pwm_duty);
+}
 /* TODO (Task 3): Add tests for:
- * - Sensor short/open rail faults (<= 10 or >= 4085) & automatic recovery
  * - uint32_t tick wrap-around across UINT32_MAX
  * - CMD_SET_SETPOINT (valid & out-of-range) and CMD_GET_STATUS over mock comm
  */
@@ -160,6 +191,7 @@ int main(void) {
     RUN_TEST(test_controller_turns_fan_on_at_setpoint);
 
     RUN_TEST(test_controller_hysteresis_and_warning_boost);
+    RUN_TEST(test_controller_sensor_rail_fault_and_recovery);
 
     printf("\nSummary: %d/%d tests passed.\n", g_tests_run - g_tests_failed, g_tests_run);
     return (g_tests_failed == 0) ? 0 : 1;
