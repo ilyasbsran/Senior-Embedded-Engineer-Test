@@ -57,9 +57,15 @@ bool proto_parser_feed(proto_parser_t *parser, uint8_t byte, proto_frame_t *out_
             break;
 
         case PARSE_LEN:
-            parser->frame.len = byte;
-            parser->payload_idx = 0U;
-            parser->state = (byte == 0U) ? PARSE_CRC : PARSE_PAYLOAD;
+            if (byte > PROTO_MAX_PAYLOAD) {
+                parser->frame.len = 0U;
+                parser->payload_idx = 0U;
+                parser->state = (byte == PROTO_SOF1) ? PARSE_SOF2 : PARSE_SOF1;
+            } else {
+                parser->frame.len = byte;
+                parser->payload_idx = 0U;
+                parser->state = (byte == 0U) ? PARSE_CRC : PARSE_PAYLOAD;
+            }
             break;
 
         case PARSE_PAYLOAD:
