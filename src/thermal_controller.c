@@ -3,6 +3,17 @@
 #include <string.h>
 
 /**
+ * @brief Converts a 12-bit raw ADC sample to tenths of a degree Celsius.
+ *
+ * @param raw Raw 12-bit ADC value (0..4095).
+ *
+ * @return Temperature in deci-degrees Celsius (`0.1 C` units).
+ */
+static int16_t adc_raw_to_deci_c(uint16_t raw) {
+    return (int16_t)(-200 + (((int32_t)raw * 1200) / 4095));
+}
+
+/**
  * @brief Computes elapsed time in milliseconds between two @c uint32_t timestamps,
  *        safely handling counter wrap-around across @c UINT32_MAX.
  *
@@ -22,13 +33,30 @@ static uint32_t elapsed_ms_wrap_safe(uint32_t now_ms, uint32_t last_ms) {
     return (UINT32_MAX - last_ms) + now_ms + 1U;
 }
 
+
+/**
+ * @brief Applies PWM duty cycle output if a PWM port callback is registered.
+ *
+ * @param ctrl     Pointer to thermal controller instance.
+ * @param duty_pct Duty cycle percentage (0..100).
+ */
+static void apply_pwm_duty(thermal_controller_t *ctrl, uint8_t duty_pct) {
+    /* Record the requested fan PWM duty cycle in the controller state */
+    ctrl->fan_duty_pct = duty_pct;
+    /* Forward the duty cycle to hardware only if a PWM setter callback exists */
+    if (ctrl->ports.pwm.set_duty_pct != NULL) {
+        /* Invoke the registered PWM callback with its context and duty value */
+        ctrl->ports.pwm.set_duty_pct(ctrl->ports.pwm.ctx, duty_pct);
+    }
+}
+
 /**
  * @brief Drains available bytes from the comm port and dispatches complete frames.
  *
  * @param ctrl Pointer to thermal controller instance.
  */
 static void poll_comm(thermal_controller_t *ctrl) {
-    
+
 }
 
 /**
@@ -37,7 +65,79 @@ static void poll_comm(thermal_controller_t *ctrl) {
  * @param ctrl Pointer to thermal controller instance.
  */
 static void sample_and_control(thermal_controller_t *ctrl) {
+    /* Hold the raw ADC count read from the temperature sensor channel */
+    uint16_t raw = 0U;
+    /* Attempt a raw ADC read only if the ADC HAL callback is registered */
+    bool adc_ok = (ctrl->ports.adc.read_raw != NULL) &&
+                  /* Invoke the HAL read callback passing sensor context and output buffer */
+                  ctrl->ports.adc.read_raw(ctrl->ports.adc.ctx, &raw);
 
+    /* Handle failed or unavailable ADC reads as a fault condition */
+    if (!adc_ok) {
+        /* Clear any stale sensor rail fault bit before setting ADC read fault */
+        ctrl->fault_flags &= (uint16_t)(~THERMAL_FAULT_SENSOR_RAIL);
+        /* Raise the ADC read failure flag in the controller fault mask */
+        ctrl->fault_flags |= THERMAL_FAULT_ADC_READ;
+        /* Transition controller state machine to FAULT */
+        ctrl->state = THERMAL_STATE_FAULT;
+        /* Force fan active to maximize cooling under fault */
+        ctrl->fan_active = true;
+        /* Drive fan PWM to 100% duty cycle for safety */
+        apply_pwm_duty(ctrl, THERMAL_FAN_DUTY_MAX);
+        /* Abort normal temperature and hysteresis evaluation for this tick */
+        return;
+    }
+
+    /* Clear the ADC read fault flag since the read succeeded */
+    ctrl->fault_flags &= (uint16_t)(~THERMAL_FAULT_ADC_READ);
+
+    /* Detect open/short-low or saturated high ADC counts outside valid rail bounds */
+    if (raw <= THERMAL_ADC_FAULT_LOW || raw >= THERMAL_ADC_FAULT_HIGH) {
+        /* Flag a sensor rail out-of-range fault */
+        ctrl->fault_flags |= THERMAL_FAULT_SENSOR_RAIL;
+        /* Transition controller state machine to FAULT */
+        ctrl->state = THERMAL_STATE_FAULT;
+        /* Force fan active to maximize cooling during sensor rail fault */
+        ctrl->fan_active = true;
+        /* Drive fan PWM to 100% duty cycle for safety */
+        apply_pwm_duty(ctrl, THERMAL_FAN_DUTY_MAX);
+        /* Skip temperature conversion and control update on invalid rail reading */
+        return;
+    }
+
+    /* Clear any previously active sensor rail fault flag */
+    ctrl->fault_flags &= (uint16_t)(~THERMAL_FAULT_SENSOR_RAIL);
+
+    /* Convert valid raw ADC counts into temperature in deci-degrees Celsius */
+    int16_t temp_deci_c = adc_raw_to_deci_c(raw);
+    /* Cache the latest valid temperature reading in the controller context */
+    ctrl->last_temp_deci_c = temp_deci_c;
+
+    /* Turn fan ON once temperature reaches or exceeds the setpoint while inactive */
+    if (!ctrl->fan_active && temp_deci_c >= ctrl->setpoint_deci_c) {
+        /* Enable active fan cooling */
+        ctrl->fan_active = true;
+    /* Turn fan OFF once temperature drops below (setpoint - hysteresis) while active */
+    } else if (ctrl->fan_active &&
+               /* Evaluate lower hysteresis threshold to prevent rapid chattering */
+               temp_deci_c <= (int16_t)(ctrl->setpoint_deci_c - THERMAL_HYSTERESIS_DECI_C)) {
+        /* Disable active fan cooling */
+        ctrl->fan_active = false;
+    }
+
+    /* Check if temperature has reached the warning threshold above setpoint */
+    if (temp_deci_c >= (int16_t)(ctrl->setpoint_deci_c + THERMAL_WARNING_OFFSET_DECI_C)) {
+        /* Enter WARNING state when over warning offset */
+        ctrl->state = THERMAL_STATE_WARNING;
+        /* Run fan at maximum duty cycle during warning condition */
+        apply_pwm_duty(ctrl, THERMAL_FAN_DUTY_MAX);
+    /* Otherwise operate in nominal OK state */
+    } else {
+        /* Set controller state to OK */
+        ctrl->state = THERMAL_STATE_OK;
+        /* Apply normal fan duty if active, or 0% duty if off */
+        apply_pwm_duty(ctrl, ctrl->fan_active ? THERMAL_FAN_DUTY_NORMAL : THERMAL_FAN_DUTY_OFF);
+    }
 }
 
 /**
