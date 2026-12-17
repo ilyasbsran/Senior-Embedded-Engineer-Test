@@ -83,7 +83,7 @@ bool proto_parser_feed(proto_parser_t *parser, uint8_t byte, proto_frame_t *out_
                 memcpy(&crc_buf[2], parser->frame.payload, safe_len);
             }
             uint8_t expected = proto_crc8(crc_buf, 2U + safe_len);
-            parser->state = PARSE_SOF1;
+            parser->state = (byte == PROTO_SOF1) ? PARSE_SOF2 : PARSE_SOF1;
 
             if (byte == expected) {
                 *out_frame = parser->frame;
