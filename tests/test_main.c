@@ -206,9 +206,95 @@ static void test_controller_tick_wrap_around(void) {
     ASSERT_EQ(THERMAL_FAN_DUTY_NORMAL, hal.last_pwm_duty);
 }
 
-/* TODO (Task 3): Add tests for:
- * - CMD_SET_SETPOINT (valid & out-of-range) and CMD_GET_STATUS over mock comm
- */
+static void test_controller_commands_setpoint_and_status(void) {
+    mock_hal_t hal;
+    thermal_ports_t ports;
+    mock_hal_init(&hal, &ports);
+
+    thermal_controller_t ctrl;
+    thermal_controller_init(&ctrl, &ports);
+
+    uint8_t wire[PROTO_MAX_FRAME_SIZE];
+    proto_frame_t tx_cmd;
+    proto_parser_t resp_parser;
+    proto_frame_t rx_resp;
+
+    /* 1. Valid CMD_SET_SETPOINT: 50.0 C (500 deci-C = 0x01F4) */
+    memset(&tx_cmd, 0, sizeof(tx_cmd));
+    tx_cmd.cmd = CMD_SET_SETPOINT;
+    tx_cmd.len = 2U;
+    proto_encode_i16_be(500, tx_cmd.payload);
+    size_t wire_len = proto_encode(&tx_cmd, wire, sizeof(wire));
+    ASSERT_TRUE(wire_len > 0U);
+
+    hal.tx_len = 0U;
+    mock_hal_feed_rx(&hal, wire, wire_len);
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(500, ctrl.setpoint_deci_c);
+
+    proto_parser_init(&resp_parser);
+    bool got_ack = false;
+    for (size_t i = 0U; i < hal.tx_len; i++) {
+        if (proto_parser_feed(&resp_parser, hal.tx_buf[i], &rx_resp)) {
+            got_ack = true;
+        }
+    }
+    ASSERT_TRUE(got_ack);
+    ASSERT_EQ(CMD_ACK, rx_resp.cmd);
+    ASSERT_EQ(1U, rx_resp.len);
+    ASSERT_EQ(ACK_OK, rx_resp.payload[0]);
+
+    /* 2. Out-of-range CMD_SET_SETPOINT: 95.0 C (950 deci-C > max 800) */
+    memset(&tx_cmd, 0, sizeof(tx_cmd));
+    tx_cmd.cmd = CMD_SET_SETPOINT;
+    tx_cmd.len = 2U;
+    proto_encode_i16_be(950, tx_cmd.payload);
+    wire_len = proto_encode(&tx_cmd, wire, sizeof(wire));
+    ASSERT_TRUE(wire_len > 0U);
+
+    hal.tx_len = 0U;
+    mock_hal_feed_rx(&hal, wire, wire_len);
+    thermal_controller_step(&ctrl);
+    ASSERT_EQ(500, ctrl.setpoint_deci_c); /* Remains unchanged */
+
+    proto_parser_init(&resp_parser);
+    got_ack = false;
+    for (size_t i = 0U; i < hal.tx_len; i++) {
+        if (proto_parser_feed(&resp_parser, hal.tx_buf[i], &rx_resp)) {
+            got_ack = true;
+        }
+    }
+    ASSERT_TRUE(got_ack);
+    ASSERT_EQ(CMD_ACK, rx_resp.cmd);
+    ASSERT_EQ(ACK_ERR_INVALID, rx_resp.payload[0]);
+
+    /* 3. CMD_GET_STATUS: verify 6-byte status response payload */
+    memset(&tx_cmd, 0, sizeof(tx_cmd));
+    tx_cmd.cmd = CMD_GET_STATUS;
+    tx_cmd.len = 0U;
+    wire_len = proto_encode(&tx_cmd, wire, sizeof(wire));
+    ASSERT_TRUE(wire_len > 0U);
+
+    hal.tx_len = 0U;
+    mock_hal_feed_rx(&hal, wire, wire_len);
+    thermal_controller_step(&ctrl);
+
+    proto_parser_init(&resp_parser);
+    bool got_status = false;
+    for (size_t i = 0U; i < hal.tx_len; i++) {
+        if (proto_parser_feed(&resp_parser, hal.tx_buf[i], &rx_resp)) {
+            got_status = true;
+        }
+    }
+    ASSERT_TRUE(got_status);
+    ASSERT_EQ(CMD_STATUS_RESP, rx_resp.cmd);
+    ASSERT_EQ(6U, rx_resp.len);
+    ASSERT_EQ(ctrl.last_temp_deci_c, proto_decode_i16_be(&rx_resp.payload[0]));
+    ASSERT_EQ(ctrl.fan_duty_pct, rx_resp.payload[2]);
+    ASSERT_EQ((uint8_t)ctrl.state, rx_resp.payload[3]);
+    ASSERT_EQ(ctrl.fault_flags,
+              (uint16_t)(((uint16_t)rx_resp.payload[4] << 8U) | (uint16_t)rx_resp.payload[5]));
+}
 
 int main(void) {
     RUN_TEST(test_ring_buffer_basic);
@@ -221,6 +307,7 @@ int main(void) {
     RUN_TEST(test_controller_hysteresis_and_warning_boost);
     RUN_TEST(test_controller_sensor_rail_fault_and_recovery);
     RUN_TEST(test_controller_tick_wrap_around);
+    RUN_TEST(test_controller_commands_setpoint_and_status);
 
     printf("\nSummary: %d/%d tests passed.\n", g_tests_run - g_tests_failed, g_tests_run);
     return (g_tests_failed == 0) ? 0 : 1;
