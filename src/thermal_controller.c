@@ -5,6 +5,15 @@
 /** @brief Maximum bytes drained from the communication port per step. */
 #define THERMAL_COMM_RX_BUF_SIZE        64U
 
+/** @brief Fixed payload byte length for @c CMD_STATUS_RESP frames. */
+#define STATUS_RESP_PAYLOAD_LEN         6U
+
+/** @brief Fixed payload byte length for @c CMD_SET_SETPOINT frames. */
+#define SETPOINT_CMD_PAYLOAD_LEN        2U
+
+/** @brief Fixed payload byte length for @c CMD_ACK frames. */
+#define ACK_CMD_PAYLOAD_LEN             1U
+
 /**
  * @brief Converts a 12-bit raw ADC sample to tenths of a degree Celsius.
  *
@@ -54,6 +63,21 @@ static void apply_pwm_duty(thermal_controller_t *ctrl, uint8_t duty_pct) {
 }
 
 /**
+ * @brief Encodes and transmits a protocol frame over the comm port.
+ *
+ * @param ctrl    Pointer to thermal controller instance.
+ * @param cmd     Command or response identifier byte.
+ * @param payload Pointer to payload bytes (may be @c NULL when @p len is 0).
+ * @param len     Payload byte length.
+ */
+static void send_frame(thermal_controller_t *ctrl,
+                       uint8_t cmd,
+                       const uint8_t *payload,
+                       uint8_t len) {
+
+}
+
+/**
  * @brief Handles a single decoded incoming protocol frame.
  *
  * @param ctrl  Pointer to thermal controller instance.
@@ -66,6 +90,56 @@ static void handle_command(thermal_controller_t *ctrl, const proto_frame_t *fram
         return;
     }
 
+    /* Dispatch command handler based on incoming command identifier */
+    switch (frame->cmd) {
+        case CMD_GET_STATUS: {
+            /* Allocate stack buffer for 6-byte status response payload */
+            uint8_t resp_payload[STATUS_RESP_PAYLOAD_LEN];
+
+            /* Serialize latest measured temperature (int16 big-endian) into bytes 0..1 */
+            proto_encode_i16_be(ctrl->last_temp_deci_c, &resp_payload[0]);
+
+            /* Store current fan PWM duty cycle percentage into byte 2 */
+            resp_payload[2] = ctrl->fan_duty_pct;
+
+            /* Store current thermal state enum value into byte 3 */
+            resp_payload[3] = (uint8_t)ctrl->state;
+
+            /* Serialize active fault bitmask (uint16 big-endian) into bytes 4..5 */
+            proto_encode_u16_be(ctrl->fault_flags, &resp_payload[4]);
+
+            /* Encode and transmit CMD_STATUS_RESP frame over comm port */
+            send_frame(ctrl, CMD_STATUS_RESP, resp_payload, STATUS_RESP_PAYLOAD_LEN);
+            break;
+        }
+
+        case CMD_SET_SETPOINT: {
+            /* Default to invalid setpoint ACK until payload passes validation */
+            uint8_t ack_code = ACK_ERR_INVALID;
+
+            /* Ensure payload length matches a 2-byte big-endian int16 setpoint */
+            if (frame->len == SETPOINT_CMD_PAYLOAD_LEN) {
+                /* Decode candidate setpoint in tenths of a degree Celsius */
+                int16_t candidate = proto_decode_i16_be(frame->payload);
+
+                /* Validate candidate against allowed setpoint bounds [10.0 C .. 80.0 C] */
+                if (candidate >= THERMAL_MIN_SETPOINT_DECI_C &&
+                    candidate <= THERMAL_MAX_SETPOINT_DECI_C) {
+                    /* Commit validated setpoint and mark ACK as successful */
+                    ctrl->setpoint_deci_c = candidate;
+                    ack_code = ACK_OK;
+                }
+            }
+
+            /* Transmit CMD_ACK response with resulting status code */
+            send_frame(ctrl, CMD_ACK, &ack_code, ACK_CMD_PAYLOAD_LEN);
+            break;
+        }
+
+        default:
+            /* Ignore unrecognized command IDs */
+            break;
+    }
 }
 
 /**
